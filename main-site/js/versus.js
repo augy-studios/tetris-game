@@ -523,6 +523,8 @@ async function attempt(nextMode) {
     if (id !== attemptId) return;
     if (!iceServers) {
       // Relay unavailable: said exactly as when there is no relay at all.
+      // Forgotten for this code, so Retry tries the direct path again.
+      write(sessionStorage, RELAY_KEY, null);
       problem = UNREACHABLE;
       render();
       return;

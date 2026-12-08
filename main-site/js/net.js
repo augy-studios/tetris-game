@@ -164,6 +164,7 @@ class Connection extends EventTarget {
     super();
     this.peer = null;
     this.status = "idle";
+    this.closed = false; // closed for good: a start still loading PeerJS stops there
   }
 
   setStatus(status, detail = {}) {
@@ -228,6 +229,7 @@ export class Host extends Connection {
 
   async start(code) {
     const Peer = await loadPeerJs();
+    if (this.closed) return;
     this.code = code;
     this.setStatus("connecting");
 
@@ -314,6 +316,7 @@ export class Host extends Connection {
   }
 
   close() {
+    this.closed = true;
     for (const link of [...this.links.values()]) this.drop(link);
     this.destroyPeer();
     this.setStatus("idle");
@@ -333,6 +336,7 @@ export class Guest extends Connection {
   // from getRelayIceServers() and the longer RELAY_TIMEOUT_MS.
   async connect(code, metadata, { iceServers, timeoutMs = CONNECT_TIMEOUT_MS } = {}) {
     const Peer = await loadPeerJs();
+    if (this.closed) return;
     this.setStatus("connecting");
 
     this.peer = new Peer(peerOptions(iceServers));
@@ -381,6 +385,7 @@ export class Guest extends Connection {
 
   // Leaving on purpose: `bye` first, and a flushed close so it arrives.
   leave() {
+    this.closed = true;
     this.send({ type: "bye" });
     clearTimeout(this.timer);
     const link = this.link;
@@ -401,6 +406,7 @@ export class Guest extends Connection {
   }
 
   close() {
+    this.closed = true;
     this.hangUp();
     this.setStatus("idle");
   }
