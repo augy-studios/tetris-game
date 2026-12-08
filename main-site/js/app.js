@@ -1,4 +1,4 @@
-// Page wiring: the theme modal (uwuapps-theme.md, section 6), settings, the
+// Page wiring: the theme modal (docs/uwuapps-theme.md, section 6), settings, the
 // leaderboards, versus, the edge tray, full screen, the instant replay and the update bar. The game
 // itself lives in /script.js; it reads the theme tokens and announces each
 // game's start and end.

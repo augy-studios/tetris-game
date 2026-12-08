@@ -1,7 +1,8 @@
 # api
 
-Vercel serverless functions for the leaderboards. The game itself runs in
-the browser; these record finished games and rank them.
+Vercel serverless functions for the leaderboards and the versus relay. The
+game itself runs in the browser; these record finished games and rank them,
+and hand out short-lived TURN credentials.
 
 ## Endpoints
 
@@ -18,6 +19,7 @@ started it.
 | `GET /api/leaderboard` | `?board=best` (default) or `?board=total` | `board, entries`, cached 30 s |
 | `POST /api/replay/save` | `data`, a packed replay | `id`, for the short link `/?s=<id>` |
 | `GET /api/replay/load` | `?id=` | `data`, cached at the edge for a year |
+| `POST /api/turn` | `{}` | `iceServers, ttl`: Cloudflare TURN credentials for 4 hours |
 
 A short replay link's id is the start of the SHA-256 of its data in base 62,
 eight characters, longer only if another game already has those eight. The
@@ -58,7 +60,31 @@ writing something that plays it, at human speed. The replay does not check
 a piece could have been steered to where it locked.
 
 A game started offline never gets a `game_id`, so it is played unranked.
-There are no rate limits.
+Only `/api/turn` is rate limited (below).
+
+## The relay, `/api/turn`
+
+Per `docs/CFTURN-p2p-spec.md`. A versus guest whose direct path failed asks
+for Cloudflare Realtime TURN credentials, valid 4 hours, and tries once more
+through the relay. It needs no Supabase.
+
+- **Who gets them.** Only pages on this same site (custom domain,
+  `.vercel.app`, previews, `vercel dev`), checked by `Origin`, plus any
+  origin in `TURN_ALLOWED_ORIGINS`. Anything else gets `403`.
+- **Not available** (`CF_TURN_KEY_ID` or `CF_TURN_API_TOKEN` missing, or
+  `TURN_DISABLED` set) is `503`; Cloudflare failing is `502`. Either way the
+  game quietly stays STUN only.
+- **Rate limit.** A Vercel Firewall rule: request path equals `/api/turn`,
+  rate limit 30 requests per 60 s keyed by IP, deny with `429`. Set high
+  because mobile carriers, schools and offices put many players behind one
+  IP. The origin check stops other websites, not scripts; this is what stops
+  abuse.
+- **Emergency stop.** Fastest: delete or regenerate the TURN key under
+  Realtime > TURN Server in Cloudflare (then update both env vars and
+  redeploy to turn it back on). Slower: set `TURN_DISABLED=1` and redeploy.
+  Credentials already handed out last until their TTL unless the key is
+  deleted. Watch usage in Cloudflare's Realtime section: the first 1,000 GB
+  a month of relayed data is free, then $0.05 per GB.
 
 ## Leaderboards
 
@@ -80,6 +106,7 @@ A game must be submitted within an hour of finishing, with a score above 0.
 | `_lib/rules.js` | Scoring limits and the plausibility checks. |
 | `_lib/replay.js` | Replays a finished game's log; its pieces and scoring mirror `/script.js`. |
 | `replay/*.js`, `_lib/replays.js` | Short replay links: saving and loading a packed game. |
+| `turn.js` | Cloudflare TURN credentials for the versus relay. |
 | `_lib/http.js` | Input checks and error replies. |
 | `_lib/names.js` | Leaderboard name cleaning and the word filter, shared with mrtguess. |
 | `_lib/supabase.js` | Supabase REST with the service role key. |

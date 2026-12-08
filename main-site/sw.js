@@ -1,7 +1,7 @@
 // Bump on every deploy that changes anything this worker serves. The browser
 // compares this file byte for byte, so an unchanged version means nobody is
 // ever offered the update.
-const VERSION = "2026-10-11.2";
+const VERSION = "2026-12-08.1";
 
 const CACHE = `tetris-${VERSION}`;
 // Kept across versions: the font does not change when the site does.
@@ -26,7 +26,7 @@ const ASSETS = [
   "/js/ranked.js",
   "/js/tray.js",
   "/js/fullscreen.js",
-  // Versus. PeerJS itself is left to the network (STUN-p2p-spec.md): pairing
+  // Versus. PeerJS itself is left to the network (docs/STUN-p2p-spec.md): pairing
   // needs it anyway, and an old signalling client is worse than none.
   "/js/versus.js",
   "/js/net.js",
@@ -98,7 +98,8 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
 
   if (url.origin === self.location.origin) {
-    // API: straight to the network, never cached.
+    // API: straight to the network, never cached. That includes /api/turn's
+    // relay credentials (docs/CFTURN-p2p-spec.md), a POST in any case.
     if (url.pathname.startsWith("/api/")) return;
 
     if (request.mode === "navigate") {

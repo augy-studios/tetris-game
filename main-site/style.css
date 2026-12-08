@@ -1,5 +1,5 @@
 /* ==========================================================================
-   uwuapps theme (uwuapps-theme.md, section 1). Kept verbatim; change it only
+   uwuapps theme (docs/uwuapps-theme.md, section 1). Kept verbatim; change it only
    when the canonical implementation changes.
    ========================================================================== */
 
@@ -428,7 +428,7 @@ h1, h2 { font-weight: normal; }
 }
 
 /* ==========================================================================
-   Update prompt bar (update-bar-spec.md). Collapses through a 0fr grid row
+   Update prompt bar (docs/update-bar-spec.md). Collapses through a 0fr grid row
    so hiding it animates rather than snapping the page up.
    ========================================================================== */
 
@@ -554,7 +554,7 @@ h1, h2 { font-weight: normal; }
   white-space: nowrap;
 }
 /* ==========================================================================
-   Edge tray (edge-tray-spec.md). The app's buttons as a column of glass
+   Edge tray (docs/edge-tray-spec.md). The app's buttons as a column of glass
    buttons top right, with an arrow tab beside it. Collapsed, the column
    slides off the right edge and only the tab is left, flush with it.
    js/tray.js sets .collapsed and body.tray-open.

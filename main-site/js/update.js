@@ -1,4 +1,4 @@
-// Update prompt bar (update-bar-spec.md). A new worker never activates on its
+// Update prompt bar (docs/update-bar-spec.md). A new worker never activates on its
 // own: this notices one waiting, says so, and promotes it only when somebody
 // presses Reload.
 
@@ -65,7 +65,7 @@ function render() {
     bar = buildBar();
     document.body.prepend(bar);
     bar.getBoundingClientRect(); // commit the hidden state so the reveal animates
-    // The edge tray starts below the bar (edge-tray-spec.md §6.3). The bar is
+    // The edge tray starts below the bar (docs/edge-tray-spec.md §6.3). The bar is
     // hidden rather than removed, so this watches for the life of the page,
     // following its height as it opens and closes.
     if ("ResizeObserver" in window) {

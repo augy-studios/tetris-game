@@ -1,4 +1,4 @@
-// The edge tray (edge-tray-spec.md): the app's buttons as a glass column top
+// The edge tray (docs/edge-tray-spec.md): the app's buttons as a glass column top
 // right, with an arrow tab beside it that slides the column off the right edge
 // and brings it back. The tray is open until somebody closes it; that choice
 // is a per-browser convenience, so storage failing only means it opens again

@@ -39,10 +39,32 @@ path there; the instant replay of your own game shows the moves you made.
 
 ## Versus
 
-Per `STUN-p2p-spec.md` (`js/net.js` is its reference module): STUN only, no
-TURN relay, so **every device has to be on the same network**, the same
-wifi or a hotspot one of them shares. PeerJS loads from cdnjs only when
-somebody hosts or joins, and is never cached.
+Per `docs/STUN-p2p-spec.md` (`js/net.js` is its reference module), with the
+Cloudflare TURN fallback of `docs/CFTURN-p2p-spec.md`. A guest first tries a
+direct path, STUN only, for 15 seconds; the same wifi or a hotspot one device
+shares always works that way. If the direct path cannot open, the guest gets
+short-lived credentials from `/api/turn` and tries once more, for up to 20
+seconds, through a Cloudflare relay ("Trying another route..."), so
+different networks usually work too. A tab that needed the relay goes
+straight to it when it reconnects. If the relay is unavailable (switched
+off, rate limited, offline), pairing behaves exactly as STUN only. The host
+never uses the relay itself. PeerJS loads from cdnjs only when somebody
+hosts or joins, and is never cached.
+
+To test the relay on purpose, join from the console with
+`uwuVersus.join("CODE", { forceRelay: true })`; a relayed guest's status
+says "via relay".
+
+**Privacy.** PeerJS's public broker sees both devices' IP addresses while
+pairing. When the relay is used, Cloudflare carries the match's traffic,
+still DTLS encrypted end to end, and sees both devices' IP addresses and how
+much passes, never the content. A relayed guest's IP is hidden from the
+other devices; a direct pair shows each its public IP.
+
+**Relay costs and the off switch.** Cloudflare bills relayed data past
+1,000 GB a month, about 80 MB per relayed guest-hour. The Vercel Firewall
+rate limit on `/api/turn` (30 requests a minute per IP) is the cost guard;
+see `api/README.md` and *Emergency stop* in `docs/CFTURN-p2p-spec.md`.
 
 One device hosts and shows a code, a link (`/?join=CODE`) and a QR code; up
 to seven others join, **eight players at most**. Each plays their own board

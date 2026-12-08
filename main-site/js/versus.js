@@ -1,5 +1,7 @@
-// Versus: up to eight devices on the same network play a match, paired with
-// a six character code over net.js, STUN only, per STUN-p2p-spec.md.
+// Versus: up to eight devices play a match, paired with a six character code
+// over net.js, per docs/STUN-p2p-spec.md. A guest that cannot reach the host
+// directly tries once more through a Cloudflare TURN relay, per
+// docs/CFTURN-p2p-spec.md; the host stays STUN only.
 //
 // Each device plays its own board, since a piece has to answer the keys at
 // once, and all are dealt the same pieces from the host's seed. The host
@@ -30,7 +32,10 @@
 // lines, sent, over }, cells a 200 character string of piece letters, "G" for
 // garbage and "." for empty, and sent the rows sent to each seat.
 
-import { Host, Guest, generateCode, isValidCode, normaliseCode, CODE_LENGTH, PROTOCOL_VERSION } from "./net.js";
+import {
+  Host, Guest, generateCode, isValidCode, normaliseCode, CODE_LENGTH, PROTOCOL_VERSION,
+  getRelayIceServers, isRelayed, RELAY_TIMEOUT_MS,
+} from "./net.js";
 import { qrToSvg } from "./qr.js";
 import { copyText, hydrateIcons, openModal, closeModal, isModalOpen } from "./ui.js";
 
@@ -42,6 +47,12 @@ const SESSION_KEY = "uwutetris.versus";
 // This tab's id as a guest, per tab like the session, so two tabs on one
 // device are two players.
 const PLAYER_KEY = "uwutetris.player";
+// The code that last needed the relay, per tab, so a reconnect to it skips
+// the direct attempt it already knows fails.
+const RELAY_KEY = "uwutetris.relayCode";
+// Relay credentials are fetched this long into a direct attempt that has not
+// opened yet, so they are ready if it fails.
+const PREFETCH_AFTER_MS = 5000;
 const MAX_PLAYERS = 8; // the host and seven guests
 const SNAPSHOT_MS = 50;
 const TICK_MS = 250;
@@ -63,8 +74,10 @@ const TYPES = ["I", "J", "L", "O", "S", "T", "Z"];
 const PHASES = ["lobby", "countdown", "playing", "over"];
 const WHYS = ["topout", "left", "abandoned"];
 
+// Said when the direct attempt and the relay both failed, and when the direct
+// attempt failed and the relay was unavailable: the same either way.
 const UNREACHABLE =
-  "Could not reach the host's device. Every device has to be on the same network: join the same wifi, or turn on a hotspot on one and join it from the others. Check the code is still the one on screen.";
+  "Could not reach the host's device. Try joining the same wifi, or turn on a hotspot on one device and join it from the others. Check the code is still the one on screen.";
 
 const $ = (id) => document.getElementById(id);
 const game = () => window.uwuTetris;
@@ -79,6 +92,12 @@ let problem = ""; // what went wrong, said until the next attempt
 let retriedTaken = false;
 let reconnects = 0;
 let lastState = 0; // guest: when the host's state last came
+// guest: "direct" (STUN only) or "relay" (STUN and TURN), the attempt under way.
+let mode = "direct";
+let attemptId = 0; // bumped to drop an attempt still waiting on the relay fetch
+let prefetch = null; // relay credentials on their way, warmed by a slow direct attempt
+let prefetchTimer = null;
+let viaRelay = false; // guest: connected, and the selected pair is a relay
 let wakeLock = null;
 // host: the match, and the guests by seat: { id, peer, board, heard }, peer
 // null while one is away. guest: the host's last state.
@@ -462,7 +481,9 @@ function hostPlayers() {
 
 /* ---- joining ---- */
 
-async function join(input) {
+// forceRelay skips the direct attempt, for testing the relay:
+// uwuVersus.join(code, { forceRelay: true }) from the console.
+async function join(input, { forceRelay = false } = {}) {
   const c = normaliseCode(input);
   if (!isValidCode(c)) {
     problem = `A code is ${CODE_LENGTH} characters.`;
@@ -479,6 +500,35 @@ async function join(input) {
   lastState = 0;
   write(sessionStorage, SESSION_KEY, `guest:${c}`);
 
+  // Straight to the relay if this code needed it last time in this tab.
+  const relayFirst = forceRelay || read(sessionStorage, RELAY_KEY) === c;
+  await attempt(relayFirst ? "relay" : "direct");
+}
+
+// One attempt at the host: STUN only, or with the relay. The relay attempt
+// waits for credentials first, and is dropped if anything else started since.
+async function attempt(nextMode) {
+  const id = ++attemptId;
+  mode = nextMode;
+  viaRelay = false;
+  clearTimeout(prefetchTimer);
+  guest?.close();
+  guest = null;
+  render();
+
+  let iceServers; // undefined: STUN only
+  if (mode === "relay") {
+    iceServers = await (prefetch || getRelayIceServers());
+    prefetch = null;
+    if (id !== attemptId) return;
+    if (!iceServers) {
+      // Relay unavailable: said exactly as when there is no relay at all.
+      problem = UNREACHABLE;
+      render();
+      return;
+    }
+  }
+
   const mine = new Guest();
   guest = mine;
   render();
@@ -490,8 +540,11 @@ async function join(input) {
   });
 
   try {
-    await mine.connect(c, { player: myPlayerId() });
-    write(localStorage, LAST_CODE_KEY, c);
+    await mine.connect(code, { player: myPlayerId() }, {
+      iceServers,
+      timeoutMs: mode === "relay" ? RELAY_TIMEOUT_MS : undefined,
+    });
+    write(localStorage, LAST_CODE_KEY, code);
   } catch {
     if (guest !== mine) return;
     guest = null;
@@ -501,10 +554,38 @@ async function join(input) {
 }
 
 function onGuestStatus({ status, message }) {
+  if (status === "connecting" && mode === "direct") {
+    // Warm the relay credentials while a slow direct attempt still runs.
+    clearTimeout(prefetchTimer);
+    const mine = guest;
+    prefetchTimer = setTimeout(() => {
+      if (guest === mine && mode === "direct" && mine?.status === "connecting") prefetch = getRelayIceServers();
+    }, PREFETCH_AFTER_MS);
+  }
+
+  // The one retry, through the relay. Only unreachable leads here: a wrong
+  // code or a broker error would fail through a relay just the same. The
+  // user stays on "connecting" in between, never sees unreachable.
+  if (status === "unreachable" && mode === "direct") {
+    attempt("relay");
+    return;
+  }
+
   if (status === "connected") {
+    clearTimeout(prefetchTimer);
+    write(sessionStorage, RELAY_KEY, mode === "relay" ? code : null);
     reconnects = 0;
     problem = "";
     acquireWakeLock();
+    if (mode === "relay") {
+      // The STUN entries stay in a relay attempt, so a direct pair can win.
+      const mine = guest;
+      isRelayed(mine?.link).then((relayed) => {
+        if (guest !== mine || mine.status !== "connected") return;
+        viaRelay = relayed;
+        render();
+      });
+    }
   } else if (status === "dropped") {
     // Probably coming back: try again quietly a few times.
     if (reconnects < 3) {
@@ -568,6 +649,10 @@ function followHost(s) {
 /* ---- every device ---- */
 
 function closeAll() {
+  attemptId++;
+  clearTimeout(prefetchTimer);
+  prefetch = null;
+  viaRelay = false;
   host?.close();
   host = null;
   guest?.close();
@@ -580,9 +665,14 @@ function leave() {
     host = null;
     seats = new Map();
   } else if (role === "guest") {
+    attemptId++;
+    clearTimeout(prefetchTimer);
+    prefetch = null;
+    viaRelay = false;
     guest?.leave();
     guest = null;
     write(localStorage, LAST_CODE_KEY, null);
+    write(sessionStorage, RELAY_KEY, null);
   }
   role = null;
   problem = "";
@@ -642,14 +732,17 @@ function statusLine() {
     if (problem) return { tone: "error", long: problem, short: "Problem" };
     const status = guest?.status;
     if (status === "connected" && hostState && Date.now() - lastState < GUEST_STALE_MS) {
+      const relay = viaRelay ? " Connected via relay." : "";
       return {
         tone: "ok",
-        long: `You are player ${hostState.you + 1}. ${phaseText(hostState.phase, false, hostState.players.length)}`,
-        short: `Player ${hostState.you + 1}`,
+        long: `You are player ${hostState.you + 1}.${relay} ${phaseText(hostState.phase, false, hostState.players.length)}`,
+        short: `Player ${hostState.you + 1}${viaRelay ? ", via relay" : ""}`,
       };
     }
     if (status === "connected" && hostState) return { tone: "warn", long: "The connection looks stale.", short: "Connection stale" };
-    if (status === "idle" || status === "connecting" || status === "dropped" || status === "connected") {
+    // No guest and no problem: a relay attempt waiting on its credentials.
+    if (!guest || status === "idle" || status === "connecting" || status === "dropped" || status === "connected") {
+      if (mode === "relay") return { tone: "busy", long: "Trying another route...", short: "Trying another route" };
       return { tone: "busy", long: `Connecting to ${code}.`, short: "Connecting" };
     }
     return { tone: "error", long: "Not connected.", short: "Not connected" };
@@ -788,6 +881,10 @@ export function initVersus({ joinCode } = {}) {
   });
 
   hydrateIcons($("versusModal"));
+
+  // For testing the relay on purpose (docs/CFTURN-p2p-spec.md):
+  // uwuVersus.join("CODE", { forceRelay: true }).
+  window.uwuVersus = { join: (c, options) => join(c, options) };
 
   // A join link, then this tab's session from before a reload.
   const linked = normaliseCode(joinCode);
