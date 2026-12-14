@@ -1800,7 +1800,7 @@
     const line = `Score ${end.score.toLocaleString()}, ${end.lines} ${end.lines === 1 ? "line" : "lines"}.`;
     if (!(watching.flags & 1)) return line;
     const result = (watching.flags >> 1) & 3;
-    return `${line} ${result === 1 ? "Won a match" : result === 2 ? "Lost a match" : "A match"} against devices nearby.`;
+    return `${line} ${result === 1 ? "Won a match" : result === 2 ? "Lost a match" : "A match"} against another player.`;
   }
 
   /* -- Drawing -- */

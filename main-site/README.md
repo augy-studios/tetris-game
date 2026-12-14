@@ -42,7 +42,8 @@ path there; the instant replay of your own game shows the moves you made.
 Per `docs/STUN-p2p-spec.md` (`js/net.js` is its reference module), with the
 Cloudflare TURN fallback of `docs/CFTURN-p2p-spec.md`. A guest first tries a
 direct path, STUN only, for 15 seconds; the same wifi or a hotspot one device
-shares always works that way. If the direct path cannot open, the guest gets
+shares always works that way, but players anywhere can join with the code or
+Find a match. If the direct path cannot open, the guest gets
 short-lived credentials from `/api/turn` and tries once more, for up to 20
 seconds, through a Cloudflare relay ("Trying another route..."), so
 different networks usually work too. A tab that needed the relay goes

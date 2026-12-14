@@ -88,7 +88,7 @@ const WHYS = ["topout", "left", "abandoned"];
 // Said when the direct attempt and the relay both failed, and when the direct
 // attempt failed and the relay was unavailable: the same either way.
 const UNREACHABLE =
-  "Could not reach the host's device. Try joining the same wifi, or turn on a hotspot on one device and join it from the others. Check the code is still the one on screen.";
+  "Could not reach the host's device. Check the code is still the one on screen and that both of you are online, then try again. If it keeps failing, joining the same wifi or a hotspot usually works.";
 
 const $ = (id) => document.getElementById(id);
 const game = () => window.uwuTetris;
@@ -290,7 +290,7 @@ async function startHosting(given = null) {
   $("vsCode").textContent = code;
   $("vsQr").innerHTML = qrToSvg(joinLink(code));
   $("vsCopyLabel").textContent = "Copy link";
-  if (navigator.onLine === false) problem = "Playing someone nearby needs a connection to pair.";
+  if (navigator.onLine === false) problem = "Playing someone online needs a connection to pair.";
 
   const mine = new Host({ maxGuests: MAX_PLAYERS - 1 });
   host = mine;
@@ -525,7 +525,7 @@ async function join(input, { forceRelay = false } = {}) {
   closeAll();
   role = "guest";
   code = c;
-  problem = navigator.onLine === false ? "Playing someone nearby needs a connection to pair." : "";
+  problem = navigator.onLine === false ? "Playing someone online needs a connection to pair." : "";
   hostState = null;
   lastState = 0;
   write(sessionStorage, SESSION_KEY, `guest:${c}`);
