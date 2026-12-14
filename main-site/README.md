@@ -104,6 +104,14 @@ hosts. The others join that code, and see the host's options. The host starts
 once the match is full, or after 30 seconds with at least two there. Online
 matches are ranked like any other versus match.
 
+A reload does not lose an online match. This tab remembers it in
+`sessionStorage` (`js/onlinematch.js`, 15 minutes from the last time the tab was
+in it) and brings it back as an ordinary party: the host reopens the same code
+(its personal host code is left alone) with a note in the lobby, and starts by
+hand; guests rejoin the same code, retrying for 20 seconds while the host is
+reloading too. A reload never starts a new search. A match being played is not
+restored; the reload lands in the lobby.
+
 Migrations: `003_uwugames_matchmaking.sql` (shared, already applied) and
 `004_uwutetris_match_skill.sql` (skill; without it everyone is unrated).
 

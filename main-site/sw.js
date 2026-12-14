@@ -1,7 +1,7 @@
 // Bump on every deploy that changes anything this worker serves. The browser
 // compares this file byte for byte, so an unchanged version means nobody is
 // ever offered the update.
-const VERSION = "2026-12-14.2";
+const VERSION = "2026-12-14.3";
 
 const CACHE = `tetris-${VERSION}`;
 // Kept across versions: the font does not change when the site does.
@@ -31,6 +31,7 @@ const ASSETS = [
   "/js/versus.js",
   "/js/net.js",
   "/js/matchmaking.js",
+  "/js/onlinematch.js",
   "/js/chat-core.js",
   "/js/chat.js",
   "/js/qr.js",

@@ -49,6 +49,7 @@ import { getSettings } from "./settings.js";
 import { qrToSvg } from "./qr.js";
 import { ChatRelay, createChat, readChat } from "./chat.js";
 import { chatEnabled } from "./chat-core.js";
+import { ONLINE_MATCH_KEY, packOnlineMatch, parseOnlineMatch } from "./onlinematch.js";
 import { copyText, hydrateIcons, openModal, closeModal, isModalOpen } from "./ui.js";
 
 const HOST_CODE_KEY = "uwutetris.hostCode";
@@ -129,6 +130,12 @@ let hostState = null;
 let search = null;
 let searchInfo = { startedAt: 0, searching: 0, size: 2 };
 let online = null; // { role, code, size, players, settings, at }
+// An online match this tab can pick up again after a reload (js/onlinematch.js),
+// and the guest's retry window for a host that may not be up yet.
+let savedMatch = null;
+let joining = null; // { at, resumed }
+let resumedNote = ""; // host: said in the lobby after a reopen
+let lastSaved = 0;
 let findNote = ""; // said on the choose screen after a search failed
 // Live chat: the host's rules (rate limit, who was removed) and the panel.
 const relay = new ChatRelay();
@@ -156,6 +163,22 @@ function write(storage, key, value) {
   } catch {
     // Kept for this page view only.
   }
+}
+
+function saveOnlineMatch(match) {
+  savedMatch = { role: match.role, code: match.code, size: match.size, players: match.players, settings: match.settings };
+  lastSaved = Date.now();
+  write(sessionStorage, ONLINE_MATCH_KEY, packOnlineMatch(savedMatch, lastSaved));
+}
+
+// This tab is no longer in an online match, or it became an ordinary party
+// under another code: nothing to reopen.
+function dropOnline() {
+  online = null;
+  savedMatch = null;
+  joining = null;
+  resumedNote = "";
+  write(sessionStorage, ONLINE_MATCH_KEY, null);
 }
 
 function storedCode(key) {
@@ -286,7 +309,8 @@ function joinLink(c) {
 
 // given: the code an online match was found under. It is used as it is and
 // never replaces this device's own host code.
-async function startHosting(given = null) {
+// resume: { size, at } when this reopens an online match after a reload.
+async function startHosting(given = null, resume = null) {
   closeAll();
   role = "host";
   problem = "";
@@ -299,6 +323,7 @@ async function startHosting(given = null) {
     code = storedCode(HOST_CODE_KEY) ?? generateCode();
     write(localStorage, HOST_CODE_KEY, code);
   }
+  resumedNote = resume ? `Reopened your online match: players can rejoin with code ${code}.` : "";
   matchState = lobby();
   seats = new Map();
   game().setOpponents([]);
@@ -312,6 +337,17 @@ async function startHosting(given = null) {
   render();
   mine.addEventListener("status", ({ detail }) => {
     if (host !== mine) return;
+    if (detail.taken && resume) {
+      // The broker may not have let go of the code since before the reload.
+      if (Date.now() - resume.at < ONLINE_JOIN_WINDOW_MS) {
+        problem = "";
+        setTimeout(() => host === mine && startHosting(given, resume), ONLINE_RETRY_MS);
+        render();
+      } else {
+        failOnline("Could not reopen your online match.", resume.size);
+      }
+      return;
+    }
     if (detail.taken && online) {
       failOnline("That match's code was already taken.");
       return;
@@ -505,7 +541,7 @@ function onHostMessage(message, from) {
       seats.delete(seat);
       // The last guest gone: this code is spent.
       if (![...host.links.keys()].some((id) => id !== from)) {
-        online = null;
+        dropOnline();
         restartWithFreshCode();
       }
       else render();
@@ -572,7 +608,7 @@ function kickGuest(seat) {
     if (peer) host.dropGuest(peer);
     // The last guest gone: this code is spent, as when one leaves.
     if (!host.links.size) {
-      online = null;
+      dropOnline();
       restartWithFreshCode();
     } else render();
   }, 300);
@@ -625,7 +661,8 @@ async function join(input, { forceRelay = false } = {}) {
   problem = navigator.onLine === false ? "Playing someone online needs a connection to pair." : "";
   hostState = null;
   lastState = 0;
-  write(sessionStorage, SESSION_KEY, `guest:${c}`);
+  // An online match is picked up again from its own key, not this one.
+  write(sessionStorage, SESSION_KEY, savedMatch ? null : `guest:${c}`);
 
   // Straight to the relay if this code needed it last time in this tab.
   const relayFirst = forceRelay || read(sessionStorage, RELAY_KEY) === c;
@@ -701,24 +738,31 @@ function onGuestStatus({ status, message }) {
   }
 
   // An online host may not have registered with the broker yet.
-  if (status === "error" && message === PEER_UNAVAILABLE && online?.role === "guest" && !hostState) {
-    if (Date.now() - online.at < ONLINE_JOIN_WINDOW_MS) {
+  if (status === "error" && message === PEER_UNAVAILABLE && joining && !hostState) {
+    if (Date.now() - joining.at < ONLINE_JOIN_WINDOW_MS) {
       guest?.close();
       guest = null;
       problem = "";
       const id = ++attemptId;
       setTimeout(() => {
-        if (online && role === "guest" && !guest && attemptId === id) join(code);
+        if (joining && role === "guest" && !guest && attemptId === id) join(code);
       }, ONLINE_RETRY_MS);
       render();
       return;
     }
-    problem = "Could not reach the match's host.";
+    if (joining.resumed) {
+      // Reopened after a reload and the host is not there: the normal error.
+      problem = message;
+      dropOnline();
+    } else {
+      problem = "Could not reach the match's host.";
+    }
     render();
     return;
   }
 
   if (status === "connected") {
+    joining = null;
     clearTimeout(prefetchTimer);
     write(sessionStorage, RELAY_KEY, mode === "relay" ? code : null);
     reconnects = 0;
@@ -743,8 +787,10 @@ function onGuestStatus({ status, message }) {
     }
   } else if (status === "unreachable") {
     problem = UNREACHABLE;
+    if (joining?.resumed) dropOnline();
   } else if (status === "error") {
     problem = message;
+    if (joining?.resumed) dropOnline();
   }
   render();
 }
@@ -809,7 +855,7 @@ function followHost(s) {
 function endOnline() {
   search?.cancel();
   search = null;
-  online = null;
+  dropOnline();
   findNote = "";
 }
 
@@ -838,8 +884,12 @@ function findMatch(size = Number($("vsSize").value) || 2) {
     if (search !== mine) return;
     search = null;
     online = { ...detail, at: Date.now() };
+    saveOnlineMatch(detail);
     if (detail.role === "host") startHosting(detail.code);
-    else join(detail.code);
+    else {
+      joining = { at: Date.now(), resumed: false };
+      join(detail.code);
+    }
   });
   mine.start();
   render();
@@ -847,8 +897,8 @@ function findMatch(size = Number($("vsSize").value) || 2) {
 
 // An online match that cannot go on: back to the start, with the reason and
 // a way to search again.
-function failOnline(message) {
-  const size = online?.size ?? 2;
+function failOnline(message, givenSize) {
+  const size = givenSize ?? online?.size ?? 2;
   leave();
   findNote = `${message} Search for another match below.`;
   $("vsSize").value = String(size);
@@ -885,7 +935,7 @@ function leave() {
   }
   role = null;
   problem = "";
-  online = null;
+  dropOnline();
   hostState = null;
   matchState = lobby();
   write(sessionStorage, SESSION_KEY, null);
@@ -942,6 +992,7 @@ function baseStatusLine() {
       };
     }
     if (!guestsOn()) {
+      if (resumedNote) return { tone: "busy", long: resumedNote, short: `Waiting, code ${code}` };
       if (online) return { tone: "busy", long: "Waiting for the other players to connect. The match starts when everyone is here, or after 30 seconds.", short: "Waiting for players" };
       return { tone: "busy", long: "Waiting for other devices. Share the code, the link or the QR code.", short: `Waiting, code ${code}` };
     }
@@ -1079,10 +1130,10 @@ function releaseWakeLock() {
 }
 
 function tick() {
+  const now = Date.now();
   if (role === "host" && host) {
     // A guest silent this long has probably gone; its seat reopens, or
     // waits for it while its match is played.
-    const now = Date.now();
     for (const [seat, p] of seats) {
       if (!p.peer || now - p.heard <= HOST_SILENCE_MS) continue;
       host.dropGuest(p.peer);
@@ -1096,6 +1147,8 @@ function tick() {
       else if (waited >= ONLINE_HOST_WAIT_MS) failOnline("Nobody joined your match.");
     }
   }
+  // The match is remembered for 15 minutes from the last time this tab was in it.
+  if (savedMatch && role && now - lastSaved > 60000) saveOnlineMatch(savedMatch);
   if (role || search) render();
 }
 
@@ -1152,7 +1205,7 @@ export function initVersus({ joinCode } = {}) {
   });
   $("vsNewCode").addEventListener("click", () => {
     if (role === "host") {
-      online = null;
+      dropOnline();
       restartWithFreshCode();
     }
   });
@@ -1192,10 +1245,22 @@ export function initVersus({ joinCode } = {}) {
   // A join link, then this tab's session from before a reload.
   const linked = normaliseCode(joinCode);
   const session = read(sessionStorage, SESSION_KEY) ?? "";
+  const match = parseOnlineMatch(read(sessionStorage, ONLINE_MATCH_KEY));
+  if (!match || linked) write(sessionStorage, ONLINE_MATCH_KEY, null);
   if (linked) {
     $("vsJoinInput").value = linked;
     openVersus();
     join(linked);
+  } else if (match) {
+    // An online match, reopened as an ordinary party. Never a new search.
+    saveOnlineMatch(match);
+    if (match.role === "host") {
+      startHosting(match.code, { size: match.size, at: Date.now() });
+      openVersus();
+    } else {
+      joining = { at: Date.now(), resumed: true };
+      join(match.code);
+    }
   } else if (session === "host") {
     startHosting();
   } else if (session.startsWith("guest:") && isValidCode(session.slice(6))) {
