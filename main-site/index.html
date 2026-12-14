@@ -319,6 +319,21 @@
             </p>
 
             <div class="vs-choose" id="vsChoose">
+                <form class="vs-find" id="vsFindForm" autocomplete="off">
+                    <label for="vsSize" class="modal-section-label">Or play strangers online</label>
+                    <div class="name-form">
+                        <select id="vsSize" class="field" aria-label="Match size">
+                            <option value="2">2 players</option>
+                            <option value="3">3 players</option>
+                            <option value="4">4 players</option>
+                            <option value="5">5 players</option>
+                            <option value="6">6 players</option>
+                            <option value="7">7 players</option>
+                            <option value="8">8 players</option>
+                        </select>
+                        <button class="btn btn-primary" id="vsFindBtn" type="submit">Find a match</button>
+                    </div>
+                </form>
                 <button class="btn btn-primary pill" id="vsHostBtn" type="button"><span data-icon="users"></span>Host a match</button>
                 <form class="vs-join" id="vsJoinForm" autocomplete="off">
                     <label for="vsJoinInput" class="modal-section-label">Or join with the code on the host's screen</label>
@@ -328,6 +343,19 @@
                         <button class="btn btn-primary" type="submit">Join</button>
                     </div>
                 </form>
+            </div>
+
+            <div class="vs-search" id="vsSearch" hidden>
+                <p class="vs-searching" id="vsSearchText"></p>
+                <p class="mode-note" id="vsSearchOthers"></p>
+                <button class="btn btn-quiet pill" id="vsCancelSearch" type="button">Cancel</button>
+            </div>
+
+            <div class="vs-found" id="vsFound" hidden>
+                <p class="modal-section-label">Online match</p>
+                <p class="vs-found-title">Match found</p>
+                <p class="mode-note" id="vsFoundPlayers"></p>
+                <p class="mode-note" id="vsFoundOptions"></p>
             </div>
 
             <div class="vs-host" id="vsHostView" hidden>
@@ -344,6 +372,7 @@
 
             <div class="vs-row">
                 <button class="btn btn-primary pill" id="vsStartBtn" type="button" hidden>Start the match</button>
+                <button class="btn btn-primary pill" id="vsAgainBtn" type="button" hidden><span data-icon="rotateCw"></span>Search again</button>
                 <button class="btn btn-primary pill" id="vsRetryBtn" type="button" hidden><span data-icon="rotateCw"></span>Try again</button>
                 <button class="btn btn-quiet pill" id="vsLeaveBtn" type="button" hidden>Leave</button>
             </div>

@@ -34,8 +34,11 @@
 
 import {
   Host, Guest, generateCode, isValidCode, normaliseCode, CODE_LENGTH, PROTOCOL_VERSION,
-  getRelayIceServers, isRelayed, RELAY_TIMEOUT_MS,
+  getRelayIceServers, isRelayed, RELAY_TIMEOUT_MS, describePeerError,
 } from "./net.js";
+import { MatchSearch, formatWait } from "./matchmaking.js";
+import { clientKey } from "./api.js";
+import { getSettings } from "./settings.js";
 import { qrToSvg } from "./qr.js";
 import { copyText, hydrateIcons, openModal, closeModal, isModalOpen } from "./ui.js";
 
@@ -65,6 +68,14 @@ const HOST_SILENCE_MS = 8000;
 // ordinary wifi stall.
 const GUEST_STALE_MS = 2000;
 const MAX_ID = 2 ** 31 - 1;
+// Online matches: a host starts once the match is full, or after this long
+// with at least two there; with nobody, it gives up.
+const ONLINE_HOST_WAIT_MS = 30000;
+// A guest may reach the broker before the host has registered, so
+// peer-unavailable is retried this often, for this long.
+const ONLINE_RETRY_MS = 2000;
+const ONLINE_JOIN_WINDOW_MS = 20000;
+const PEER_UNAVAILABLE = describePeerError({ type: "peer-unavailable" });
 
 const COLS = 10;
 const ROWS = 20;
@@ -104,6 +115,12 @@ let wakeLock = null;
 let matchState = lobby();
 let seats = new Map();
 let hostState = null;
+// Online match: the search under way, how it is going, and the match found
+// once it has. online is set from "Match found" until this tab leaves.
+let search = null;
+let searchInfo = { startedAt: 0, searching: 0, size: 2 };
+let online = null; // { role, code, size, players, settings, at }
+let findNote = ""; // said on the choose screen after a search failed
 
 function lobby() {
   return { id: 0, phase: "lobby", seed: "", startAt: 0, result: null, seats: [], out: [] };
@@ -254,13 +271,19 @@ function joinLink(c) {
   return `${location.origin}/?join=${c}`;
 }
 
-async function startHosting() {
+// given: the code an online match was found under. It is used as it is and
+// never replaces this device's own host code.
+async function startHosting(given = null) {
   closeAll();
   role = "host";
   problem = "";
-  write(sessionStorage, SESSION_KEY, "host");
-  code = storedCode(HOST_CODE_KEY) ?? generateCode();
-  write(localStorage, HOST_CODE_KEY, code);
+  write(sessionStorage, SESSION_KEY, given ? null : "host");
+  if (given) {
+    code = given;
+  } else {
+    code = storedCode(HOST_CODE_KEY) ?? generateCode();
+    write(localStorage, HOST_CODE_KEY, code);
+  }
   matchState = lobby();
   seats = new Map();
   game().setOpponents([]);
@@ -274,6 +297,10 @@ async function startHosting() {
   render();
   mine.addEventListener("status", ({ detail }) => {
     if (host !== mine) return;
+    if (detail.taken && online) {
+      failOnline("That match's code was already taken.");
+      return;
+    }
     if (detail.taken && !retriedTaken) {
       // Another tab holds it, or the broker has not let go of it yet.
       retriedTaken = true;
@@ -453,7 +480,10 @@ function onHostMessage(message, from) {
       knockOut(seat, "left");
       seats.delete(seat);
       // The last guest gone: this code is spent.
-      if (![...host.links.keys()].some((id) => id !== from)) restartWithFreshCode();
+      if (![...host.links.keys()].some((id) => id !== from)) {
+        online = null;
+        restartWithFreshCode();
+      }
       else render();
       return;
     default:
@@ -573,6 +603,24 @@ function onGuestStatus({ status, message }) {
     return;
   }
 
+  // An online host may not have registered with the broker yet.
+  if (status === "error" && message === PEER_UNAVAILABLE && online?.role === "guest" && !hostState) {
+    if (Date.now() - online.at < ONLINE_JOIN_WINDOW_MS) {
+      guest?.close();
+      guest = null;
+      problem = "";
+      const id = ++attemptId;
+      setTimeout(() => {
+        if (online && role === "guest" && !guest && attemptId === id) join(code);
+      }, ONLINE_RETRY_MS);
+      render();
+      return;
+    }
+    problem = "Could not reach the match's host.";
+    render();
+    return;
+  }
+
   if (status === "connected") {
     clearTimeout(prefetchTimer);
     write(sessionStorage, RELAY_KEY, mode === "relay" ? code : null);
@@ -648,6 +696,57 @@ function followHost(s) {
   if (s.phase === "over" && s.result) applyResult(s.result, s.seats.length > 2);
 }
 
+/* ---- online matches ---- */
+
+function endOnline() {
+  search?.cancel();
+  search = null;
+  online = null;
+  findNote = "";
+}
+
+function findMatch(size = Number($("vsSize").value) || 2) {
+  endOnline();
+  if (role) leave();
+  const mine = new MatchSearch({
+    clientKey: clientKey(),
+    size,
+    code: generateCode(),
+    name: getSettings().name ?? "",
+    settings: { mode: "Versus" },
+  });
+  search = mine;
+  searchInfo = { startedAt: Date.now(), searching: 0, size };
+  mine.addEventListener("status", ({ detail }) => {
+    if (search === mine) searchInfo.searching = detail.searching;
+  });
+  mine.addEventListener("error", ({ detail }) => {
+    if (search !== mine) return;
+    search = null;
+    findNote = detail.message;
+    render();
+  });
+  mine.addEventListener("matched", ({ detail }) => {
+    if (search !== mine) return;
+    search = null;
+    online = { ...detail, at: Date.now() };
+    if (detail.role === "host") startHosting(detail.code);
+    else join(detail.code);
+  });
+  mine.start();
+  render();
+}
+
+// An online match that cannot go on: back to the start, with the reason and
+// a way to search again.
+function failOnline(message) {
+  const size = online?.size ?? 2;
+  leave();
+  findNote = `${message} Search for another match below.`;
+  $("vsSize").value = String(size);
+  render();
+}
+
 /* ---- every device ---- */
 
 function closeAll() {
@@ -678,6 +777,7 @@ function leave() {
   }
   role = null;
   problem = "";
+  online = null;
   hostState = null;
   matchState = lobby();
   write(sessionStorage, SESSION_KEY, null);
@@ -707,6 +807,13 @@ function playerNames(list) {
 
 // { tone, long, short }: the modal's line and the opponents' card's.
 function statusLine() {
+  const line = baseStatusLine();
+  if (online && role) line.short = `Online, ${line.short.toLowerCase()}`;
+  return line;
+}
+
+function baseStatusLine() {
+  if (role === null && findNote) return { tone: "error", long: findNote, short: "" };
   if (role === "host") {
     if (!host) return { tone: "error", long: problem || "Not hosting.", short: "Not connected" };
     if (problem) return { tone: "error", long: problem, short: "Problem" };
@@ -725,6 +832,7 @@ function statusLine() {
       };
     }
     if (!guestsOn()) {
+      if (online) return { tone: "busy", long: "Waiting for the other players to connect. The match starts when everyone is here, or after 30 seconds.", short: "Waiting for players" };
       return { tone: "busy", long: "Waiting for other devices. Share the code, the link or the QR code.", short: `Waiting, code ${code}` };
     }
     const count = guestsOn() + 1;
@@ -777,11 +885,24 @@ function render() {
   status.dataset.tone = line.tone;
 
   const hosting = role === "host";
-  $("vsChoose").hidden = role !== null;
-  $("vsHostView").hidden = !hosting;
+  $("vsChoose").hidden = role !== null || Boolean(search);
+  $("vsSearch").hidden = !search;
+  if (search) {
+    put($("vsSearchText"), `Searching for players... ${formatWait(Date.now() - searchInfo.startedAt)}`);
+    const n = searchInfo.searching;
+    put($("vsSearchOthers"), n ? `${n} other${n === 1 ? " is" : "s are"} searching for a ${searchInfo.size} player match.` : `Nobody else is searching for a ${searchInfo.size} player match yet.`);
+  }
+  $("vsFound").hidden = !(online && role);
+  if (online) {
+    put($("vsFoundPlayers"), online.players.length ? `Players: ${online.players.map((p) => p.name || "Player").join(", ")}` : "");
+    const opts = Object.entries(online.settings).map(([k, v]) => `${k}: ${v}`).join(", ");
+    put($("vsFoundOptions"), opts ? `Host's options: ${opts}` : "");
+  }
+  $("vsAgainBtn").hidden = !(online && role === "guest" && problem && guest?.status !== "connected");
+  $("vsHostView").hidden = !hosting || Boolean(online);
   $("vsStartBtn").hidden = !(hosting && guestsOn() && !live());
   put($("vsStartBtn"), matchState.id ? "Start the next match" : "Start the match");
-  $("vsRetryBtn").hidden = !(role === "guest" && problem && guest?.status !== "connected");
+  $("vsRetryBtn").hidden = !(role === "guest" && !online && problem && guest?.status !== "connected");
   $("vsLeaveBtn").hidden = role === null;
   put($("vsLeaveBtn"), hosting ? "Stop hosting" : "Leave");
 
@@ -824,8 +945,14 @@ function tick() {
       unseat(seat);
     }
     if (matchState.phase === "countdown" && now >= matchState.startAt) matchState.phase = "playing";
+    if (online?.role === "host" && !matchState.id) {
+      const total = guestsOn() + 1;
+      const waited = now - online.at;
+      if (total >= online.size || (total >= 2 && waited >= ONLINE_HOST_WAIT_MS)) startMatch();
+      else if (waited >= ONLINE_HOST_WAIT_MS) failOnline("Nobody joined your match.");
+    }
   }
-  if (role) render();
+  if (role || search) render();
 }
 
 // The steady beat both ways, which doubles as each end's heartbeat.
@@ -850,10 +977,27 @@ export function openVersus() {
 // joinCode is from a join link (?join=CODE): the modal opens and joins it.
 export function initVersus({ joinCode } = {}) {
   $("versusBtn").addEventListener("click", openVersus);
-  $("vsHostBtn").addEventListener("click", startHosting);
+  $("vsHostBtn").addEventListener("click", () => {
+    endOnline();
+    startHosting();
+  });
   $("vsJoinForm").addEventListener("submit", (e) => {
     e.preventDefault();
+    endOnline();
     join($("vsJoinInput").value);
+  });
+  $("vsFindForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    findMatch();
+  });
+  $("vsCancelSearch").addEventListener("click", () => {
+    endOnline();
+    render();
+  });
+  $("vsAgainBtn").addEventListener("click", () => {
+    const size = online?.size ?? 2;
+    leave();
+    findMatch(size);
   });
   $("vsJoinInput").addEventListener("input", (e) => {
     const c = normaliseCode(e.target.value);
@@ -863,7 +1007,10 @@ export function initVersus({ joinCode } = {}) {
     $("vsCopyLabel").textContent = (await copyText(joinLink(code))) ? "Copied" : "Copy failed";
   });
   $("vsNewCode").addEventListener("click", () => {
-    if (role === "host") restartWithFreshCode();
+    if (role === "host") {
+      online = null;
+      restartWithFreshCode();
+    }
   });
   $("vsStartBtn").addEventListener("click", startMatch);
   $("vsRetryBtn").addEventListener("click", () => join(code));
@@ -884,9 +1031,17 @@ export function initVersus({ joinCode } = {}) {
 
   hydrateIcons($("versusModal"));
 
+  // Closing the panel ends a search.
+  new MutationObserver(() => {
+    if (search && !isModalOpen("versusModal")) {
+      endOnline();
+      render();
+    }
+  }).observe($("versusModal"), { attributes: true, attributeFilter: ["class", "hidden"] });
+
   // For testing the relay on purpose (docs/CFTURN-p2p-spec.md):
   // uwuVersus.join("CODE", { forceRelay: true }).
-  window.uwuVersus = { join: (c, options) => join(c, options) };
+  window.uwuVersus = { join: (c, options) => { endOnline(); return join(c, options); } };
 
   // A join link, then this tab's session from before a reload.
   const linked = normaliseCode(joinCode);

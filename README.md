@@ -100,3 +100,27 @@ Please read the [Code of Conduct](CODE_OF_CONDUCT.md) before taking part.
 ## License
 
 [MIT](LICENSE) © 2026 Augy Studios
+
+## Online matches
+
+"Find a match" in the versus window pairs strangers who are searching at the
+same time, then plays over the usual pairing (STUN, with the Cloudflare relay
+fallback). The searcher picks the match size, 2 to 8, and only players who
+picked the same size are matched. `POST /api/match` (`main-site/api/match.js`)
+is polled about every two seconds from `js/matchmaking.js`; the queue lives in
+the shared `uwugames_matchmaking` table.
+
+Players of like skill match first: skill is this browser's percentile (0 to 1)
+among the leaderboard's best scores, worked out on the server from the games
+its own `client_key` put on the leaderboard (`api/_lib/skill.js`). No ranked
+games means unrated, counted as 0.5. The window starts at 0.1 either side and
+widens until, after 30 seconds, anyone matches. The longest waiting player
+hosts. The others join that code, and see the host's options. The host starts
+once the match is full, or after 30 seconds with at least two there. Online
+matches are ranked like any other versus match.
+
+Migrations: `003_uwugames_matchmaking.sql` (shared, already applied) and
+`004_uwutetris_match_skill.sql` (skill; without it everyone is unrated).
+
+Manual Vercel Firewall rule: `/api/match`, keyed by IP, 120 requests per
+60 seconds, Deny.
