@@ -124,3 +124,18 @@ Migrations: `003_uwugames_matchmaking.sql` (shared, already applied) and
 
 Manual Vercel Firewall rule: `/api/match`, keyed by IP, 120 requests per
 60 seconds, Deny.
+
+## Live chat
+
+Versus has live chat for the host, its guests and online matches, in the lobby
+and during play. Text goes peer to peer over the game's own connection and is
+relayed by the host: it is never sent to or stored on a server, and it is gone
+when the session ends. Messages are up to 140 characters and run through the
+GFTV word filter (`js/chat-core.js`, the same lists as links.gftv.asia), with
+one-tap quick reactions. The host cleans and rate limits (3 messages in 5
+seconds per player) what it relays, so a modified client cannot skip the filter.
+Each player can mute another (on this device only, for the session) and turn
+chat off in Settings or from the panel (no panel, nothing sent, incoming chat
+dropped; a host with chat off still relays for the others). The host can remove
+a player from the versus window or the chat panel: that device cannot rejoin the
+session. Keys typed in the chat box never reach the game.

@@ -4,6 +4,7 @@
 
 import { api } from "./api.js";
 import { openModal } from "./ui.js";
+import { chatEnabled, setChatEnabled } from "./chat-core.js";
 
 const STORAGE = "uwutetris.settings";
 const DEFAULTS = { name: null, auto_submit: false, auto_replay: true };
@@ -55,6 +56,9 @@ function render() {
     el.setAttribute("aria-checked", String(on));
     el.querySelector(".switch-state").textContent = on ? "On" : "Off";
   });
+  const chatOn = chatEnabled();
+  $("chatSetting").setAttribute("aria-checked", String(chatOn));
+  $("chatSetting").querySelector(".switch-state").textContent = chatOn ? "On" : "Off";
   const auto = document.querySelector('[data-setting="auto_submit"]');
   auto.disabled = !s.name;
   $("autoNote").hidden = Boolean(s.name);
@@ -101,6 +105,17 @@ export function initSettings() {
   $("clearNameBtn").addEventListener("click", () => {
     saveSettings({ name: null });
     $("nameMsg").textContent = "Name cleared.";
+  });
+  $("chatSetting").addEventListener("click", () => {
+    setChatEnabled(!chatEnabled());
+    document.dispatchEvent(new CustomEvent("chat:setting"));
+    render();
+  });
+  // The panel's own "Turn chat off".
+  document.addEventListener("chat:turn-off", () => {
+    setChatEnabled(false);
+    document.dispatchEvent(new CustomEvent("chat:setting"));
+    render();
   });
   document.querySelectorAll("#settingsModal [data-setting]").forEach((el) => {
     el.addEventListener("click", () => saveSettings({ [el.dataset.setting]: !getSettings()[el.dataset.setting] }));

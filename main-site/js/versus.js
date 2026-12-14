@@ -19,6 +19,13 @@
 //                                     host to guest: the match and every board
 //   { type: "board", match, board }   guest to host: the guest's board
 //   { type: "rematch" }               guest to host: start the next match
+//   { type: "chat", text }            guest to host: a chat message (js/chat.js)
+//   { type: "chat", from, name, text } host to every guest: the cleaned message
+//   { type: "chatSlow" }              host to one guest: over the rate limit
+//   { type: "kicked" }                host to one guest: removed from the game
+//
+// Chat is relayed by the host and never stored; old builds ignore the new
+// types, so PROTOCOL_VERSION stays as it is.
 //
 // A guest joins with { player } in its link's metadata, a stable id for the
 // tab, so one that drops and comes back keeps its seat. Seats are 0 to 7,
@@ -40,6 +47,8 @@ import { MatchSearch, formatWait } from "./matchmaking.js";
 import { clientKey } from "./api.js";
 import { getSettings } from "./settings.js";
 import { qrToSvg } from "./qr.js";
+import { ChatRelay, createChat, readChat } from "./chat.js";
+import { chatEnabled } from "./chat-core.js";
 import { copyText, hydrateIcons, openModal, closeModal, isModalOpen } from "./ui.js";
 
 const HOST_CODE_KEY = "uwutetris.hostCode";
@@ -121,6 +130,10 @@ let search = null;
 let searchInfo = { startedAt: 0, searching: 0, size: 2 };
 let online = null; // { role, code, size, players, settings, at }
 let findNote = ""; // said on the choose screen after a search failed
+// Live chat: the host's rules (rate limit, who was removed) and the panel.
+const relay = new ChatRelay();
+let chat = null;
+let peopleSig = "";
 
 function lobby() {
   return { id: 0, phase: "lobby", seed: "", startAt: 0, result: null, seats: [], out: [] };
@@ -277,6 +290,8 @@ async function startHosting(given = null) {
   closeAll();
   role = "host";
   problem = "";
+  relay.reset();
+  chat?.reset();
   write(sessionStorage, SESSION_KEY, given ? null : "host");
   if (given) {
     code = given;
@@ -452,6 +467,12 @@ function onHostMessage(message, from) {
     }
     const player = host.links.get(from)?.metadata?.player;
     const id = typeof player === "string" && PLAYER_ID.test(player) ? player : from;
+    if (relay.isBanned(id, from)) {
+      // Removed by the host earlier in this session.
+      host.send({ type: "kicked" }, from);
+      setTimeout(() => host?.dropGuest(from), 300);
+      return;
+    }
     if (seatGuest(id, from) === null) {
       // Every seat is held, some by players of the match who are away.
       host.send({ type: "full" }, from);
@@ -475,6 +496,9 @@ function onHostMessage(message, from) {
     case "rematch":
       startMatch();
       return;
+    case "chat":
+      relayChat(seat, seats.get(seat).id, message.text);
+      return;
     case "bye":
       // Leaving on purpose: out of the match, and the seat is free.
       knockOut(seat, "left");
@@ -490,6 +514,76 @@ function onHostMessage(message, from) {
       // Anything this build does not know: ignored, never thrown on.
       return;
   }
+}
+
+/* ---- chat and removing players ---- */
+
+const nameOf = (seat) => `Player ${seat + 1}`;
+
+// A message from a seat, the host's own included: cleaned, rate limited, then
+// sent to every guest (the sender too) and shown here. Names are the host's.
+function relayChat(seat, senderKey, raw) {
+  if (role !== "host" || !host) return;
+  const result = relay.accept(senderKey, raw);
+  if (result.action === "slow") {
+    if (seat === 0) chat?.slow();
+    else host.send({ type: "chatSlow" }, seats.get(seat)?.peer);
+    return;
+  }
+  if (result.action !== "send") return;
+  const message = { type: "chat", from: seat, name: nameOf(seat), text: result.text };
+  host.send(message);
+  chat?.add({ ...message, self: seat === 0 });
+}
+
+// What the panel's Send does, on either end.
+function sendChat(text) {
+  if (!chatEnabled()) return;
+  if (role === "host") relayChat(0, "host", text);
+  else if (role === "guest" && guest?.status === "connected") guest.send({ type: "chat", text });
+}
+
+// Everyone in the session, for the panel's list.
+function people() {
+  if (role === "host") {
+    return [{ seat: 0, name: nameOf(0), self: true, on: true }, ...[...seats].map(([seat, p]) => ({ seat, name: nameOf(seat), self: false, on: Boolean(p.peer) }))];
+  }
+  if (role === "guest" && hostState) {
+    return hostState.players.map((p) => ({ seat: p.seat, name: nameOf(p.seat), self: p.seat === hostState.you, on: p.on }));
+  }
+  return [];
+}
+
+// Host only. The guest is told, then dropped, and neither its peer id nor its
+// player id is seated again until this session ends.
+function kickGuest(seat) {
+  if (role !== "host" || !host) return;
+  const p = seats.get(seat);
+  if (!p) return;
+  const peer = p.peer;
+  relay.ban(p.id, peer);
+  knockOut(seat, "left");
+  seats.delete(seat);
+  chat?.system(`${nameOf(seat)} was removed`);
+  if (peer) host.send({ type: "kicked" }, peer);
+  const mine = host;
+  setTimeout(() => {
+    if (host !== mine) return;
+    if (peer) host.dropGuest(peer);
+    // The last guest gone: this code is spent, as when one leaves.
+    if (!host.links.size) {
+      online = null;
+      restartWithFreshCode();
+    } else render();
+  }, 300);
+  render();
+}
+
+// This device was removed by the host.
+function onKicked() {
+  leave();
+  findNote = "The host removed you from the game.";
+  openVersus();
 }
 
 function onGuestBoard(seat, board) {
@@ -521,7 +615,10 @@ async function join(input, { forceRelay = false } = {}) {
     $("vsJoinInput").focus();
     return;
   }
-  if (role !== "guest" || code !== c) reconnects = 0;
+  if (role !== "guest" || code !== c) {
+    reconnects = 0;
+    chat?.reset();
+  }
   closeAll();
   role = "guest";
   code = c;
@@ -663,6 +760,17 @@ function onGuestMessage(message) {
       render();
       return;
     }
+    case "chat": {
+      const m = chatEnabled() ? readChat(message, isSeat) : null;
+      if (m) chat?.add({ ...m, self: m.from === mySeat() });
+      return;
+    }
+    case "chatSlow":
+      chat?.slow();
+      return;
+    case "kicked":
+      onKicked();
+      return;
     case "full":
       // Closed here, so the host closing the link is not retried as a drop.
       guest?.close();
@@ -781,6 +889,8 @@ function leave() {
   hostState = null;
   matchState = lobby();
   write(sessionStorage, SESSION_KEY, null);
+  relay.reset();
+  chat?.reset();
   releaseWakeLock();
   game().endVersus();
   render();
@@ -906,12 +1016,46 @@ function render() {
   $("vsLeaveBtn").hidden = role === null;
   put($("vsLeaveBtn"), hosting ? "Stop hosting" : "Leave");
 
+  const inSession = role === "host" ? guestsOn() > 0 || seats.size > 0 : role === "guest" && guest?.status === "connected" && Boolean(hostState);
+  chat?.setActive(inSession);
+  const list = people();
+  const sig = JSON.stringify([role, list]);
+  if (sig !== peopleSig) {
+    peopleSig = sig;
+    chat?.refresh();
+    paintPlayers(hosting ? list.filter((p) => !p.self) : []);
+  }
+
   document.body.classList.toggle("versus", role !== null);
   $("oppCard").hidden = role === null;
   $("oppStatus").dataset.tone = line.tone;
   put($("oppStatusText"), line.short);
   // The boards and their scores are script.js's to draw: in a replay it
   // shows them as they were, not as they are.
+}
+
+// The host's list in the versus window, with a button to remove each guest.
+function paintPlayers(others) {
+  const ul = $("vsPlayers");
+  ul.hidden = others.length === 0;
+  ul.replaceChildren(
+    ...others.map((p) => {
+      const li = document.createElement("li");
+      li.className = "vs-player";
+      const label = document.createElement("span");
+      label.textContent = p.on ? p.name : `${p.name} (away)`;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chat-mini";
+      btn.textContent = "Remove";
+      btn.setAttribute("aria-label", `Remove ${p.name}`);
+      btn.addEventListener("click", () => {
+        if (window.confirm(`Remove ${p.name}?`)) kickGuest(p.seat);
+      });
+      li.append(label, btn);
+      return li;
+    }),
+  );
 }
 
 /* ---- the screen ---- */
@@ -1030,6 +1174,8 @@ export function initVersus({ joinCode } = {}) {
   });
 
   hydrateIcons($("versusModal"));
+  chat = createChat({ send: sendChat, people, canKick: () => role === "host", kick: kickGuest });
+  hydrateIcons();
 
   // Closing the panel ends a search.
   new MutationObserver(() => {

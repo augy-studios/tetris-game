@@ -369,6 +369,7 @@
             </div>
 
             <p class="vs-status" id="vsStatus" role="status" aria-live="polite"></p>
+            <ul class="vs-players" id="vsPlayers" aria-label="Players" hidden></ul>
 
             <div class="vs-row">
                 <button class="btn btn-primary pill" id="vsStartBtn" type="button" hidden>Start the match</button>
@@ -378,6 +379,28 @@
             </div>
         </div>
     </div>
+
+    <!-- Live chat in versus, from js/chat.js. Peer to peer only; nothing is stored. -->
+    <button class="glass-btn chat-btn" id="chatBtn" type="button" aria-label="Chat" aria-expanded="false" aria-controls="chatPanel" hidden>
+        <span data-icon="chat"></span><span class="chat-badge" id="chatBadge" hidden></span>
+    </button>
+    <section class="glass chat-panel" id="chatPanel" role="region" aria-label="Chat" hidden>
+        <div class="chat-head">
+            <h2 class="card-title">Chat</h2>
+            <button class="icon-btn small" id="chatClose" type="button" aria-label="Close chat"><span data-icon="close"></span></button>
+        </div>
+        <ul class="chat-people" id="chatPeople" aria-label="Players" hidden></ul>
+        <ol class="chat-log" id="chatLog" role="log" aria-live="polite" aria-label="Messages"></ol>
+        <p class="chat-note" id="chatNote" role="status"></p>
+        <div class="chat-quick" id="chatQuick"></div>
+        <form class="chat-form" id="chatForm" autocomplete="off">
+            <label for="chatInput" class="visually-hidden">Message</label>
+            <input id="chatInput" class="field" type="text" maxlength="140" placeholder="Say something" enterkeyhint="send" spellcheck="false">
+            <span class="chat-count" id="chatCount" aria-hidden="true"></span>
+            <button class="btn btn-primary" type="submit">Send</button>
+        </form>
+        <button class="chat-off" id="chatOff" type="button">Turn chat off</button>
+    </section>
 
     <div class="modal-backdrop hidden" id="settingsModal">
         <div class="modal glass" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
@@ -407,6 +430,10 @@
             <p id="autoNote" class="mode-note">Save a name first to add games automatically.</p>
             <button class="setting-toggle" type="button" role="switch" aria-checked="true" data-setting="auto_replay">
                 <span>Play the replay when a game ends</span>
+                <span class="switch-state"></span><span class="switch" aria-hidden="true"></span>
+            </button>
+            <button class="setting-toggle" type="button" role="switch" aria-checked="true" id="chatSetting">
+                <span>Chat in multiplayer games</span>
                 <span class="switch-state"></span><span class="switch" aria-hidden="true"></span>
             </button>
 

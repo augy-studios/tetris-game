@@ -1241,3 +1241,101 @@ body.versus .controls-card { display: none; }
 @media (max-width: 480px) and (pointer: coarse) {
   .game { --chrome-h: 182px; }
 }
+
+/* ---- live chat (js/chat.js) ----
+   Above the modals (50), so it works in the lobby too. A bottom sheet on a
+   phone, docked to the corner on a wide screen. */
+.chat-btn {
+  position: fixed;
+  z-index: 60;
+  right: calc(12px + env(safe-area-inset-right));
+  bottom: calc(12px + env(safe-area-inset-bottom));
+}
+body.modal-open .chat-btn { bottom: auto; top: calc(12px + env(safe-area-inset-top)); }
+.chat-badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--brand-fill-strong);
+  color: var(--on-brand);
+  border: 1px solid var(--surface-border);
+  font-size: 0.7rem;
+  line-height: 16px;
+  text-align: center;
+}
+.chat-panel {
+  position: fixed;
+  z-index: 61;
+  left: calc(8px + env(safe-area-inset-left));
+  right: calc(8px + env(safe-area-inset-right));
+  bottom: calc(8px + env(safe-area-inset-bottom));
+  max-height: min(55vh, 420px);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  background: var(--surface-strong);
+}
+@media (min-width: 640px) {
+  .chat-panel { left: auto; width: 320px; bottom: calc(64px + env(safe-area-inset-bottom)); right: calc(12px + env(safe-area-inset-right)); }
+}
+.chat-head { display: flex; align-items: center; justify-content: space-between; }
+.chat-log {
+  flex: 1;
+  min-height: 90px;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.chat-line.chat-own { color: var(--brand-ink); }
+.chat-name { font-weight: 600; }
+.chat-system { color: var(--muted); font-style: italic; }
+.chat-people { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; font-size: 0.85rem; }
+.chat-person, .vs-player { display: flex; align-items: center; gap: 6px; }
+.chat-person > span:first-child, .vs-player > span:first-child { flex: 1; }
+.chat-mini {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--surface-border);
+  background: var(--surface-strong);
+  color: var(--ink);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.chat-quick { display: flex; flex-wrap: wrap; gap: 4px; }
+.chat-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--surface-border);
+  background: var(--brand-fill);
+  color: var(--on-brand);
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+.chat-form { display: flex; align-items: center; gap: 6px; }
+.chat-count { font-size: 0.75rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.chat-note { min-height: 1em; margin: 0; font-size: 0.8rem; color: var(--warn); }
+.chat-off {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 0.78rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.vs-players { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; }
+@media (prefers-reduced-motion: reduce) {
+  .chat-btn { transition: none; }
+}
