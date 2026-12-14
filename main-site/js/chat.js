@@ -9,7 +9,10 @@
 // ChatRelay has no DOM and is what scripts/test-chat.mjs tests. createChat()
 // builds the panel and touches the DOM only when it is called.
 
+import { validPlayerId } from "./player-id.js";
 import { cleanChat, makeRateLimit, QUICK_CHAT, CHAT_MAX, CHAT_KEEP, chatEnabled } from "./chat-core.js";
+
+export const MAX_BANNED_PIDS = 50;
 
 // The host's side: what to do with a message that came in, and who is
 // refused for the rest of the session.
@@ -17,6 +20,29 @@ export class ChatRelay {
   constructor(limit = makeRateLimit()) {
     this.limit = limit;
     this.banned = new Set();
+    // Hidden per-browser player ids of removed guests (js/player-id.js).
+    // Host only: never relayed, shown, logged or sent anywhere.
+    this.bannedPids = new Set();
+  }
+
+  banPid(pid) {
+    if (!validPlayerId(pid)) return;
+    this.bannedPids.delete(pid);
+    this.bannedPids.add(pid);
+    while (this.bannedPids.size > MAX_BANNED_PIDS) this.bannedPids.delete(this.bannedPids.values().next().value);
+  }
+
+  isPidBanned(pid) {
+    return Boolean(validPlayerId(pid)) && this.bannedPids.has(pid);
+  }
+
+  pids() {
+    return [...this.bannedPids];
+  }
+
+  // Put saved ids back, as when the host reloads and hosts the same code.
+  restorePids(list) {
+    for (const pid of Array.isArray(list) ? list : []) this.banPid(pid);
   }
 
   // Refuse these ids (a peer id, a stable player id) from now on.
@@ -41,6 +67,7 @@ export class ChatRelay {
   reset() {
     this.limit = makeRateLimit();
     this.banned.clear();
+    this.bannedPids.clear();
   }
 }
 

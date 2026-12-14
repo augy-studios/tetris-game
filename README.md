@@ -147,3 +147,7 @@ chat off in Settings or from the panel (no panel, nothing sent, incoming chat
 dropped; a host with chat off still relays for the others). The host can remove
 a player from the versus window or the chat panel: that device cannot rejoin the
 session. Keys typed in the chat box never reach the game.
+
+Kicks also use a hidden random per-browser id (`js/player-id.js`), so a reload
+doesn't get round them; the id isn't the leaderboard key and never leaves the
+game connection.

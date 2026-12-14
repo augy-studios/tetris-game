@@ -24,8 +24,9 @@
 //   { type: "chatSlow" }              host to one guest: over the rate limit
 //   { type: "kicked" }                host to one guest: removed from the game
 //
-// Chat is relayed by the host and never stored; old builds ignore the new
-// types, so PROTOCOL_VERSION stays as it is.
+// Chat is relayed by the host and never stored. A guest's hello also carries
+// pid, a hidden random per-browser id (js/player-id.js) that only the host
+// reads, so a removed guest stays out after a reload. Version 3.
 //
 // A guest joins with { player } in its link's metadata, a stable id for the
 // tab, so one that drops and comes back keeps its seat. Seats are 0 to 7,
@@ -45,6 +46,7 @@ import {
 } from "./net.js";
 import { MatchSearch, formatWait } from "./matchmaking.js";
 import { clientKey } from "./api.js";
+import { validPlayerId } from "./player-id.js";
 import { getSettings } from "./settings.js";
 import { qrToSvg } from "./qr.js";
 import { ChatRelay, createChat, readChat } from "./chat.js";
@@ -63,6 +65,10 @@ const PLAYER_KEY = "uwutetris.player";
 // The code that last needed the relay, per tab, so a reconnect to it skips
 // the direct attempt it already knows fails.
 const RELAY_KEY = "uwutetris.relayCode";
+// The host's removed players' hidden ids, per tab, and the code they belong
+// to, so a host reload that hosts the same code again keeps them.
+const BANNED_KEY = "uwutetris.bannedPids";
+const BANNED_CODE_KEY = "uwutetris.bannedCode";
 // Relay credentials are fetched this long into a direct attempt that has not
 // opened yet, so they are ready if it fails.
 const PREFETCH_AFTER_MS = 5000;
@@ -323,6 +329,16 @@ async function startHosting(given = null, resume = null) {
     code = storedCode(HOST_CODE_KEY) ?? generateCode();
     write(localStorage, HOST_CODE_KEY, code);
   }
+  // The same code again keeps its bans; a new game or code starts clean.
+  if (read(sessionStorage, BANNED_CODE_KEY) === code) {
+    try {
+      relay.restorePids(JSON.parse(read(sessionStorage, BANNED_KEY)));
+    } catch {
+      // Nothing saved, or not readable.
+    }
+  } else {
+    clearBans();
+  }
   resumedNote = resume ? `Reopened your online match: players can rejoin with code ${code}.` : "";
   matchState = lobby();
   seats = new Map();
@@ -384,6 +400,16 @@ async function startHosting(given = null, resume = null) {
   }
 }
 
+function saveBans() {
+  write(sessionStorage, BANNED_KEY, JSON.stringify(relay.pids()));
+  write(sessionStorage, BANNED_CODE_KEY, code);
+}
+
+function clearBans() {
+  write(sessionStorage, BANNED_KEY, null);
+  write(sessionStorage, BANNED_CODE_KEY, null);
+}
+
 function restartWithFreshCode() {
   write(localStorage, HOST_CODE_KEY, null);
   startHosting();
@@ -399,16 +425,17 @@ function seatOf(peer) {
 
 // The seat for a guest saying hello: its old one when it is coming back,
 // otherwise the lowest free, or null when there is none.
-function seatGuest(id, peer) {
+function seatGuest(id, peer, pid = null) {
   for (const [seat, p] of seats) {
     if (p.id !== id && p.peer !== peer) continue;
     p.peer = peer;
+    p.pid = pid;
     p.heard = Date.now();
     return seat;
   }
   for (let seat = 1; seat < MAX_PLAYERS; seat++) {
     if (seats.has(seat)) continue;
-    seats.set(seat, { id, peer, board: null, heard: Date.now() });
+    seats.set(seat, { id, peer, pid, board: null, heard: Date.now() });
     return seat;
   }
   return null;
@@ -503,13 +530,14 @@ function onHostMessage(message, from) {
     }
     const player = host.links.get(from)?.metadata?.player;
     const id = typeof player === "string" && PLAYER_ID.test(player) ? player : from;
-    if (relay.isBanned(id, from)) {
+    const pid = validPlayerId(message.pid);
+    if (relay.isBanned(id, from) || relay.isPidBanned(pid)) {
       // Removed by the host earlier in this session.
       host.send({ type: "kicked" }, from);
       setTimeout(() => host?.dropGuest(from), 300);
       return;
     }
-    if (seatGuest(id, from) === null) {
+    if (seatGuest(id, from, pid) === null) {
       // Every seat is held, some by players of the match who are away.
       host.send({ type: "full" }, from);
       setTimeout(() => host?.dropGuest(from), 500);
@@ -598,6 +626,8 @@ function kickGuest(seat) {
   if (!p) return;
   const peer = p.peer;
   relay.ban(p.id, peer);
+  relay.banPid(p.pid);
+  saveBans();
   knockOut(seat, "left");
   seats.delete(seat);
   chat?.system(`${nameOf(seat)} was removed`);
@@ -939,6 +969,7 @@ function leave() {
   hostState = null;
   matchState = lobby();
   write(sessionStorage, SESSION_KEY, null);
+  clearBans();
   relay.reset();
   chat?.reset();
   releaseWakeLock();

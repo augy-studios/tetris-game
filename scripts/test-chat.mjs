@@ -3,7 +3,9 @@
 // Run: node scripts/test-chat.mjs
 import assert from "node:assert/strict";
 import { cleanChat, makeRateLimit, CHAT_MAX, QUICK_CHAT } from "../main-site/js/chat-core.js";
-import { ChatRelay, readChat } from "../main-site/js/chat.js";
+import { ChatRelay, readChat, MAX_BANNED_PIDS } from "../main-site/js/chat.js";
+import { getPlayerId, validPlayerId } from "../main-site/js/player-id.js";
+import { Guest, PROTOCOL_VERSION } from "../main-site/js/net.js";
 
 let n = 0;
 const ok = (name, fn) => {
@@ -52,6 +54,72 @@ ok("relay: a removed player is refused by peer id and player id", () => {
   assert.equal(relay.isBanned(undefined, null, ""), false);
   relay.reset();
   assert.equal(relay.isBanned("playerABC"), false);
+});
+const memoryStorage = (init = {}) => {
+  const store = new Map(Object.entries(init));
+  return { store, getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) };
+};
+ok("getPlayerId is stable and is not the leaderboard key", () => {
+  const ls = memoryStorage({ "uwutetris.clientKey": "leaderboard-key-1" });
+  globalThis.localStorage = ls;
+  const id = getPlayerId();
+  assert.ok(validPlayerId(id));
+  assert.equal(getPlayerId(), id);
+  assert.equal(ls.store.get("uwugames.playerId"), id);
+  assert.notEqual(id, ls.store.get("uwutetris.clientKey"));
+  delete globalThis.localStorage;
+});
+{
+  const ls = memoryStorage({ "uwugames.playerId": "!!junk!!" });
+  globalThis.localStorage = ls;
+  const { getPlayerId: fresh } = await import("../main-site/js/player-id.js?junk");
+  const id = fresh();
+  delete globalThis.localStorage;
+  assert.ok(validPlayerId(id) && id !== "!!junk!!");
+  assert.equal(ls.store.get("uwugames.playerId"), id);
+  n++;
+  console.log("ok - a junk stored player id is replaced");
+}
+ok("validPlayerId rejects non-strings, short, long and bad characters", () => {
+  for (const bad of [null, undefined, 42, {}, [], "short", "x".repeat(65), "has space 12345", "bad/chars-1234"]) {
+    assert.equal(validPlayerId(bad), null);
+  }
+  assert.equal(validPlayerId("a".repeat(8)), "a".repeat(8));
+  assert.equal(validPlayerId("a".repeat(64)), "a".repeat(64));
+});
+ok("the guest's hello carries the player id", () => {
+  globalThis.localStorage = memoryStorage();
+  const g = new Guest();
+  const sent = [];
+  g.link = { open: true, send: (m) => sent.push(m) };
+  g.onLinkOpen(g.link);
+  delete globalThis.localStorage;
+  assert.equal(sent[0].type, "hello");
+  assert.equal(sent[0].v, PROTOCOL_VERSION);
+  assert.ok(validPlayerId(sent[0].pid));
+});
+ok("relay: a banned pid is refused under a new peer id and tab id, and survives a host reload", () => {
+  const pid = "pid-kicked-1234";
+  const relay = new ChatRelay();
+  relay.ban("tabid1", "peer-1");
+  relay.banPid(pid);
+  relay.banPid("junk");
+  assert.deepEqual(relay.pids(), [pid]);
+  // A reload: new peer id, new tab id, same browser.
+  assert.equal(relay.isBanned("tabid2", "peer-2"), false);
+  assert.equal(relay.isPidBanned(pid), true);
+  assert.equal(relay.isPidBanned("pid-someone-else"), false);
+  assert.equal(relay.isPidBanned(undefined), false);
+  // The host reloads and hosts the same code: the saved list goes back in.
+  const saved = JSON.stringify(relay.pids());
+  const again = new ChatRelay();
+  again.restorePids(JSON.parse(saved));
+  assert.equal(again.isPidBanned(pid), true);
+  // A new game starts clean.
+  again.reset();
+  assert.equal(again.isPidBanned(pid), false);
+  for (let i = 0; i < 60; i++) relay.banPid(`pid-${String(i).padStart(8, "0")}`);
+  assert.equal(relay.pids().length, MAX_BANNED_PIDS);
 });
 ok("readChat checks what the host sent", () => {
   const seat = (v) => Number.isInteger(v) && v >= 0 && v < 8;
