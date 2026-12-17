@@ -35,6 +35,21 @@ function peerOptions(iceServers = STUN_SERVERS) {
   return { debug: 0, config: { iceServers } };
 }
 
+// A guest that lost its host keeps asking for the same code: 1.5s, 3s, then
+// every 5s, for two minutes.
+export const REJOIN_FOR_MS = 120000;
+const REJOIN_STEPS_MS = [1500, 3000, 5000];
+export const rejoinDelay = (attempt) => REJOIN_STEPS_MS[Math.min(attempt, REJOIN_STEPS_MS.length - 1)];
+// No state from the host for this long means it is gone.
+export const HOST_SILENT_MS = 6000;
+
+// Whether a newcomer is the guest a seat or an old link belongs to. Same
+// stable id, and the same hidden player id when both sides have one.
+export function sameGuest(id, oldId, pid, oldPid) {
+  if (typeof id !== "string" || !id || id !== oldId) return false;
+  return !(pid && oldPid && pid !== oldPid);
+}
+
 const BROKER_ERRORS = new Set(["network", "server-error", "socket-error", "socket-closed", "disconnected"]);
 
 /* ---- codes ---- */
@@ -243,12 +258,12 @@ export class Host extends Connection {
 
     this.peer.on("open", () => this.refreshStatus());
     this.peer.on("connection", (link) => {
-      // With one seat the newcomer replaces the incumbent. With more, a guest
-      // back under the stable id it passes in metadata.player replaces its
-      // old link, which may not have noticed it is dead yet.
+      // A guest back under the stable id it passes in metadata.player
+      // replaces its old link, which may not have noticed it is dead yet.
+      // Anybody else meets the seat limit when the link opens.
       const id = link.metadata?.player;
       for (const old of [...this.links.values()]) {
-        if (this.maxGuests === 1 || (id && old.metadata?.player === id)) this.drop(old);
+        if (id && old.metadata?.player === id) this.drop(old);
       }
       this.bindLink(link);
     });
@@ -318,10 +333,23 @@ export class Host extends Connection {
     }
   }
 
-  close() {
+  // `farewell` is told to every guest first, with a flushed close so it
+  // arrives, and the peer lives a moment longer to carry it.
+  close(farewell) {
     this.closed = true;
-    for (const link of [...this.links.values()]) this.drop(link);
-    this.destroyPeer();
+    const peer = this.peer;
+    if (farewell && this.links.size > 0 && peer) {
+      this.send(farewell);
+      for (const link of [...this.links.values()]) {
+        this.links.delete(link.peer);
+        link.close({ flush: true });
+      }
+      this.peer = null;
+      setTimeout(() => peer.destroy(), 1000);
+    } else {
+      for (const link of [...this.links.values()]) this.drop(link);
+      this.destroyPeer();
+    }
     this.setStatus("idle");
   }
 }

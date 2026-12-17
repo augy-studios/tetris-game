@@ -43,6 +43,7 @@
 import {
   Host, Guest, generateCode, isValidCode, normaliseCode, CODE_LENGTH, PROTOCOL_VERSION,
   getRelayIceServers, isRelayed, RELAY_TIMEOUT_MS, describePeerError,
+  HOST_SILENT_MS, REJOIN_FOR_MS, rejoinDelay, sameGuest,
 } from "./net.js";
 import { MatchSearch, formatWait } from "./matchmaking.js";
 import { clientKey } from "./api.js";
@@ -119,6 +120,10 @@ let problem = ""; // what went wrong, said until the next attempt
 let retriedTaken = false;
 let reconnects = 0;
 let lastState = 0; // guest: when the host's state last came
+let rejoinSince = 0; // guest: when the host went away, while asking for it again
+let rejoinStep = 0;
+let rejoinTimer = null;
+let storedRetryUntil = 0; // host: keep asking for the stored code until then (a reload)
 // guest: "direct" (STUN only) or "relay" (STUN and TURN), the attempt under way.
 let mode = "direct";
 let attemptId = 0; // bumped to drop an attempt still waiting on the relay fetch
@@ -317,7 +322,7 @@ function joinLink(c) {
 // never replaces this device's own host code.
 // resume: { size, at } when this reopens an online match after a reload.
 async function startHosting(given = null, resume = null) {
-  closeAll();
+  closeAll({ type: "bye" });
   role = "host";
   problem = "";
   relay.reset();
@@ -326,7 +331,10 @@ async function startHosting(given = null, resume = null) {
   if (given) {
     code = given;
   } else {
-    code = storedCode(HOST_CODE_KEY) ?? generateCode();
+    const stored = storedCode(HOST_CODE_KEY);
+    code = stored ?? generateCode();
+    // After a reload the broker may still hold the code: ask for it again.
+    if (stored && !storedRetryUntil) storedRetryUntil = Date.now() + ONLINE_JOIN_WINDOW_MS;
     write(localStorage, HOST_CODE_KEY, code);
   }
   // The same code again keeps its bans; a new game or code starts clean.
@@ -368,13 +376,22 @@ async function startHosting(given = null, resume = null) {
       failOnline("That match's code was already taken.");
       return;
     }
+    if (detail.taken && storedRetryUntil && Date.now() < storedRetryUntil) {
+      problem = "";
+      setTimeout(() => host === mine && startHosting(given, resume), ONLINE_RETRY_MS);
+      render();
+      return;
+    }
     if (detail.taken && !retriedTaken) {
       // Another tab holds it, or the broker has not let go of it yet.
       retriedTaken = true;
       restartWithFreshCode();
       return;
     }
-    if (detail.status === "waiting") retriedTaken = false;
+    if (detail.status === "waiting") {
+      retriedTaken = false;
+      storedRetryUntil = 0;
+    }
     if (detail.status === "error") problem = detail.message;
     else problem = "";
     if (detail.status === "connected") acquireWakeLock();
@@ -411,6 +428,7 @@ function clearBans() {
 }
 
 function restartWithFreshCode() {
+  storedRetryUntil = 0;
   write(localStorage, HOST_CODE_KEY, null);
   startHosting();
 }
@@ -427,7 +445,7 @@ function seatOf(peer) {
 // otherwise the lowest free, or null when there is none.
 function seatGuest(id, peer, pid = null) {
   for (const [seat, p] of seats) {
-    if (p.id !== id && p.peer !== peer) continue;
+    if (!sameGuest(id, p.id, pid, p.pid) && p.peer !== peer) continue;
     p.peer = peer;
     p.pid = pid;
     p.heard = Date.now();
@@ -719,6 +737,10 @@ async function attempt(nextMode) {
       // Relay unavailable: said exactly as when there is no relay at all.
       // Forgotten for this code, so Retry tries the direct path again.
       write(sessionStorage, RELAY_KEY, null);
+      if (rejoinSince) {
+        scheduleRejoin();
+        return;
+      }
       problem = UNREACHABLE;
       render();
       return;
@@ -767,6 +789,15 @@ function onGuestStatus({ status, message }) {
     return;
   }
 
+  // Asking again for a host that is gone: a refusal now, such as the code not
+  // being registered yet, only means ask again.
+  if (rejoinSince && (status === "error" || status === "unreachable")) {
+    guest?.close();
+    guest = null;
+    scheduleRejoin();
+    return;
+  }
+
   // An online host may not have registered with the broker yet.
   if (status === "error" && message === PEER_UNAVAILABLE && joining && !hostState) {
     if (Date.now() - joining.at < ONLINE_JOIN_WINDOW_MS) {
@@ -792,6 +823,7 @@ function onGuestStatus({ status, message }) {
   }
 
   if (status === "connected") {
+    stopRejoin();
     joining = null;
     clearTimeout(prefetchTimer);
     write(sessionStorage, RELAY_KEY, mode === "relay" ? code : null);
@@ -808,6 +840,10 @@ function onGuestStatus({ status, message }) {
       });
     }
   } else if (status === "dropped") {
+    if (hostState) {
+      hostGone();
+      return;
+    }
     // Probably coming back: try again quietly a few times.
     if (reconnects < 3) {
       reconnects++;
@@ -825,8 +861,56 @@ function onGuestStatus({ status, message }) {
   render();
 }
 
+// The host is gone (reloading, closed or silent): hang up the dead link and
+// keep asking for the same code, 1.5s, 3s, then every 5s, for two minutes.
+function stopRejoin() {
+  clearTimeout(rejoinTimer);
+  rejoinSince = 0;
+  rejoinStep = 0;
+}
+
+function hostGone() {
+  if (role !== "guest") return;
+  guest?.close();
+  guest = null;
+  if (!rejoinSince) rejoinSince = Date.now();
+  scheduleRejoin();
+}
+
+function scheduleRejoin() {
+  clearTimeout(rejoinTimer);
+  if (!rejoinSince || role !== "guest") return;
+  if (Date.now() - rejoinSince > REJOIN_FOR_MS) {
+    // Out of patience: the existing Try again button takes over.
+    stopRejoin();
+    if (online) {
+      leave();
+      findNote = "Could not reach the match's host.";
+      openVersus();
+      return;
+    }
+    problem = "Could not reach the host. Try again.";
+  } else {
+    rejoinTimer = setTimeout(() => role === "guest" && rejoinSince && join(code), rejoinDelay(rejoinStep++));
+  }
+  render();
+}
+
+// The host left on purpose: the first screen, not a frozen board.
+function hostLeft() {
+  leave();
+  findNote = "The host left the game.";
+  openVersus();
+}
+
 function onGuestMessage(message) {
   switch (message.type) {
+    case "bye":
+      hostLeft();
+      return;
+    case "host-reload":
+      hostGone();
+      return;
     case "state": {
       const s = cleanState(message);
       if (!s) return;
@@ -849,6 +933,7 @@ function onGuestMessage(message) {
       return;
     case "full":
       // Closed here, so the host closing the link is not retried as a drop.
+      stopRejoin();
       guest?.close();
       problem = `That match already has ${MAX_PLAYERS} players.`;
       render();
@@ -937,12 +1022,12 @@ function failOnline(message, givenSize) {
 
 /* ---- every device ---- */
 
-function closeAll() {
+function closeAll(farewell) {
   attemptId++;
   clearTimeout(prefetchTimer);
   prefetch = null;
   viaRelay = false;
-  host?.close();
+  host?.close(farewell);
   host = null;
   guest?.close();
   guest = null;
@@ -950,10 +1035,11 @@ function closeAll() {
 
 function leave() {
   if (role === "host") {
-    host?.close();
+    host?.close({ type: "bye" });
     host = null;
     seats = new Map();
   } else if (role === "guest") {
+    stopRejoin();
     attemptId++;
     clearTimeout(prefetchTimer);
     prefetch = null;
@@ -1032,6 +1118,7 @@ function baseStatusLine() {
   }
   if (role === "guest") {
     if (problem) return { tone: "error", long: problem, short: "Problem" };
+    if (rejoinSince) return { tone: "warn", long: "Host disconnected. Reconnecting.", short: "Host disconnected" };
     const status = guest?.status;
     if (status === "connected" && hostState && Date.now() - lastState < GUEST_STALE_MS) {
       const relay = viaRelay ? " Connected via relay." : "";
@@ -1178,6 +1265,8 @@ function tick() {
       else if (waited >= ONLINE_HOST_WAIT_MS) failOnline("Nobody joined your match.");
     }
   }
+  // The host's state is the heartbeat: silent this long, it is gone.
+  if (role === "guest" && guest?.status === "connected" && hostState && now - lastState > HOST_SILENT_MS) hostGone();
   // The match is remembered for 15 minutes from the last time this tab was in it.
   if (savedMatch && role && now - lastSaved > 60000) saveOnlineMatch(savedMatch);
   if (role || search) render();
@@ -1255,6 +1344,15 @@ export function initVersus({ joinCode } = {}) {
     if (role === "host" ? guestsOn() : guest?.status === "connected") acquireWakeLock();
     // Back from the background with a channel that died meanwhile.
     if (role === "guest" && guest?.status === "dropped") join(code);
+    else if (role === "guest" && rejoinSince) {
+      clearTimeout(rejoinTimer);
+      rejoinStep = 0;
+      join(code);
+    }
+  });
+  // A host that reloads or closes tells its guests, who then keep asking.
+  window.addEventListener("pagehide", () => {
+    if (role === "host") host?.send({ type: "host-reload" });
   });
 
   hydrateIcons($("versusModal"));
