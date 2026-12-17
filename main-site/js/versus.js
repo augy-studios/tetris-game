@@ -347,7 +347,7 @@ async function startHosting(given = null, resume = null) {
   } else {
     clearBans();
   }
-  resumedNote = resume ? `Reopened your online match: players can rejoin with code ${code}.` : "";
+  resumedNote = resume ? `Reopened your game. Players can rejoin with code ${code}.` : "";
   matchState = lobby();
   seats = new Map();
   game().setOpponents([]);
@@ -1352,7 +1352,12 @@ export function initVersus({ joinCode } = {}) {
   });
   // A host that reloads or closes tells its guests, who then keep asking.
   window.addEventListener("pagehide", () => {
-    if (role === "host") host?.send({ type: "host-reload" });
+    if (role !== "host" || !host) return;
+    // An ordinary party with guests or a match on: reopened on this code after the reload.
+    if (!online && (guestsOn() || matchState.phase !== "lobby")) {
+      write(sessionStorage, ONLINE_MATCH_KEY, packOnlineMatch({ role: "host", code, size: Math.max(2, guestsOn() + 1), players: [], settings: {} }));
+    }
+    host.send({ type: "host-reload" });
   });
 
   hydrateIcons($("versusModal"));
