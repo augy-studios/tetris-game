@@ -1,7 +1,7 @@
 // Bump on every deploy that changes anything this worker serves. The browser
 // compares this file byte for byte, so an unchanged version means nobody is
 // ever offered the update.
-const VERSION = "2026-12-23.1";
+const VERSION = "2026-12-23.2";
 
 const CACHE = `tetris-${VERSION}`;
 // Kept across versions: the font does not change when the site does.
@@ -27,6 +27,7 @@ const ASSETS = [
   "/js/ranked.js",
   "/js/tray.js",
   "/js/glass.js",
+  "/js/glass-blobs.js",
   "/js/glass-page.js",
   "/js/fullscreen.js",
   // Versus. PeerJS itself is left to the network (docs/STUN-p2p-spec.md): pairing
