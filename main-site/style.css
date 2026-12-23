@@ -1339,3 +1339,55 @@ body.modal-open .chat-btn { bottom: auto; top: calc(12px + env(safe-area-inset-t
 @media (prefers-reduced-motion: reduce) {
   .chat-btn { transition: none; }
 }
+
+/* ---- Liquid glass, per docs/liquid-glass-spec.md ----
+   The tray, chat, dialogs, pause screen and hint are glass (js/glass.js).
+   The board and side cards are content. */
+.card,
+.board-frame {
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* The pause screen covers the board: same corners, about the same tint. */
+.liquid-glass .board-overlay {
+  --lens-tint: color-mix(in srgb, var(--bg) 72%, transparent);
+  --lens-tint-large: color-mix(in srgb, var(--bg) 72%, transparent);
+  border-radius: inherit;
+}
+
+/* Dimming only, or the dialog's glass has nothing to bend. */
+.liquid-glass .modal-backdrop {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition: background-color 0.2s ease, visibility 0s linear 0s;
+}
+.liquid-glass .modal-backdrop.hidden {
+  opacity: 1;
+  background-color: transparent;
+  transition: background-color 0.18s ease, visibility 0s linear 0.18s;
+}
+
+/* A little more tint, so muted text in a dialog keeps 4.5:1. */
+.liquid-glass .modal { --lens-tint-large: color-mix(in srgb, var(--bg) 92%, transparent); }
+
+/* The glass flex, beside the tray's own unroll and hover lift. */
+.liquid-glass .tray-tab[data-lens] {
+  transition: border-radius var(--tray-time) var(--tray-ease), scale 0.35s cubic-bezier(0.3, 1.9, 0.5, 1), background-color 0.2s ease;
+}
+.liquid-glass .glass-btn[data-lens] {
+  transition: scale 0.35s cubic-bezier(0.3, 1.9, 0.5, 1), transform 0.15s ease, background-color 0.2s ease, color 0.15s ease;
+}
+.liquid-glass .tray-buttons > [data-lens] {
+  transition:
+    opacity calc(var(--tray-time) * 0.8) ease,
+    translate var(--tray-time) var(--tray-ease),
+    scale var(--tray-time) var(--tray-ease),
+    transform 0.15s ease,
+    background-color 0.2s ease,
+    color 0.15s ease;
+  transition-delay: calc(var(--i, 0) * 18ms), calc(var(--i, 0) * 18ms), calc(var(--i, 0) * 18ms), 0s, 0s, 0s;
+}
+.liquid-glass .tray.collapsed .tray-buttons > [data-lens] { transition-delay: 0s; }

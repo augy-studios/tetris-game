@@ -2,6 +2,16 @@
 Augy Studios PWA sites tetris
 Note: The `/api` folder is meant for Vercel serverless functions. Remove if not required.
 
+## Liquid glass
+
+The edge tray, the chat button and panel, the dialogs, and the pause screen and
+gesture hint over the board are liquid glass, to `docs/liquid-glass-spec.md` at
+the repo root: they bend the page behind them in Chromium, and are frosted with
+lit edges elsewhere. The board and the side cards are content, so they stay
+plain. `js/glass-page.js` and `liquid-glass.css` are copied from the spec
+unchanged; `js/glass.js` says what is glass here. Graphics Low in Settings
+brings back the plain frosted glass.
+
 ## Instant replay
 
 When a game ends it plays back on the board by itself (Settings turns this
